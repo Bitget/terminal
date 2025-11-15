@@ -1,8 +1,8 @@
 import { useEffect, useState, useRef } from "react";
 import "@/App.css";
 import axios from "axios";
-import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { TrendingUp, TrendingDown, Activity, BarChart3, DollarSign, Menu, X } from 'lucide-react';
+import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceDot } from 'recharts';
+import { TrendingUp, TrendingDown, Activity, BarChart3, DollarSign, Menu, X, ArrowUpCircle, ArrowDownCircle, History } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -15,6 +15,9 @@ function App() {
   const [usdRate, setUsdRate] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [orders, setOrders] = useState([]);
+  const [orderAmount, setOrderAmount] = useState(100);
+  const [showOrderHistory, setShowOrderHistory] = useState(false);
   const wsRef = useRef(null);
 
   // Fetch initial data
@@ -139,8 +142,88 @@ function App() {
     return volume.toString();
   };
 
+  const handleBuyOrder = () => {
+    if (!currentPrice || orderAmount <= 0) return;
+    
+    const newOrder = {
+      id: Date.now(),
+      type: 'BUY',
+      price: currentPrice,
+      amount: orderAmount,
+      timestamp: Date.now(),
+      status: 'EXECUTED'
+    };
+    
+    setOrders(prev => [newOrder, ...prev]);
+  };
+
+  const handleSellOrder = () => {
+    if (!currentPrice || orderAmount <= 0) return;
+    
+    const newOrder = {
+      id: Date.now(),
+      type: 'SELL',
+      price: currentPrice,
+      amount: orderAmount,
+      timestamp: Date.now(),
+      status: 'EXECUTED'
+    };
+    
+    setOrders(prev => [newOrder, ...prev]);
+  };
+
+  const calculatePnL = () => {
+    let totalPnL = 0;
+    let buyPrice = 0;
+    let position = 0;
+    
+    orders.forEach(order => {
+      if (order.type === 'BUY') {
+        buyPrice = order.price;
+        position += order.amount;
+      } else if (order.type === 'SELL' && buyPrice > 0) {
+        totalPnL += (order.price - buyPrice) * order.amount;
+        position -= order.amount;
+      }
+    });
+    
+    // Add unrealized PnL for open positions
+    if (position > 0 && currentPrice && buyPrice > 0) {
+      totalPnL += (currentPrice - buyPrice) * position;
+    }
+    
+    return totalPnL;
+  };
+
   const isPriceUp = marketStats?.change >= 0;
   const isUsdUp = usdRate?.change >= 0;
+  const pnl = calculatePnL();
+  const isPnLPositive = pnl >= 0;
+
+  // Custom dot for orders on chart
+  const CustomDot = (props) => {
+    const { cx, cy, payload } = props;
+    const order = orders.find(o => Math.abs(o.timestamp - payload.timestamp) < 1000);
+    
+    if (order) {
+      return (
+        <g>
+          {order.type === 'BUY' ? (
+            <>
+              <circle cx={cx} cy={cy} r={8} fill="#00ff88" stroke="#000" strokeWidth={2} />
+              <text x={cx} y={cy + 20} textAnchor="middle" fill="#00ff88" fontSize="10" fontWeight="bold">BUY</text>
+            </>
+          ) : (
+            <>
+              <circle cx={cx} cy={cy} r={8} fill="#ff3333" stroke="#000" strokeWidth={2} />
+              <text x={cx} y={cy - 10} textAnchor="middle" fill="#ff3333" fontSize="10" fontWeight="bold">SELL</text>
+            </>
+          )}
+        </g>
+      );
+    }
+    return null;
+  };
 
   return (
     <div className="terminal-container" data-testid="terminal-container">
@@ -191,6 +274,88 @@ function App() {
             </div>
           </div>
 
+          {/* Trading Panel */}
+          <div className="trading-panel" data-testid="trading-panel">
+            <div className="trading-header">
+              <h3>OPERAR</h3>
+              <div className={`pnl-display ${isPnLPositive ? 'positive' : 'negative'}`} data-testid="pnl-display">
+                <span className="pnl-label">P&L:</span>
+                <span className="pnl-value">{isPnLPositive ? '+' : ''}{formatPrice(Math.abs(pnl))}</span>
+              </div>
+            </div>
+            <div className="trading-controls">
+              <div className="amount-input-group">
+                <label>QUANTIDADE</label>
+                <input 
+                  type="number" 
+                  value={orderAmount} 
+                  onChange={(e) => setOrderAmount(Number(e.target.value))}
+                  min="1"
+                  className="amount-input"
+                  data-testid="order-amount-input"
+                />
+              </div>
+              <div className="order-buttons">
+                <button 
+                  className="order-btn buy-btn" 
+                  onClick={handleBuyOrder}
+                  data-testid="buy-button"
+                >
+                  <ArrowUpCircle className="btn-icon" />
+                  <span>COMPRAR</span>
+                  <span className="btn-price">{formatPrice(currentPrice)}</span>
+                </button>
+                <button 
+                  className="order-btn sell-btn" 
+                  onClick={handleSellOrder}
+                  data-testid="sell-button"
+                >
+                  <ArrowDownCircle className="btn-icon" />
+                  <span>VENDER</span>
+                  <span className="btn-price">{formatPrice(currentPrice)}</span>
+                </button>
+              </div>
+            </div>
+            <button 
+              className="history-toggle"
+              onClick={() => setShowOrderHistory(!showOrderHistory)}
+              data-testid="history-toggle"
+            >
+              <History className="history-icon" />
+              <span>HISTÓRICO ({orders.length})</span>
+            </button>
+          </div>
+
+          {/* Order History */}
+          {showOrderHistory && orders.length > 0 && (
+            <div className="order-history" data-testid="order-history">
+              <div className="history-header">
+                <h3>ORDENS EXECUTADAS</h3>
+              </div>
+              <div className="history-list">
+                {orders.slice(0, 10).map((order) => (
+                  <div key={order.id} className={`history-item ${order.type.toLowerCase()}`} data-testid={`order-${order.id}`}>
+                    <div className="history-type">
+                      {order.type === 'BUY' ? (
+                        <ArrowUpCircle className="history-icon-small" />
+                      ) : (
+                        <ArrowDownCircle className="history-icon-small" />
+                      )}
+                      <span className="history-type-text">{order.type}</span>
+                    </div>
+                    <div className="history-details">
+                      <span className="history-price">{formatPrice(order.price)}</span>
+                      <span className="history-amount">{order.amount} lbs</span>
+                    </div>
+                    <div className="history-time">
+                      {new Date(order.timestamp).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Market Stats Grid */}
           <div className="stats-grid">
             <div className="stat-card" data-testid="stat-high">
@@ -215,7 +380,17 @@ function App() {
           <div className="chart-container" data-testid="chart-container">
             <div className="chart-header">
               <BarChart3 className="chart-icon" />
-              <h3>PRICE CHART - 5MIN</h3>
+              <h3>GRÁFICO DE PREÇOS - 5MIN</h3>
+              <div className="chart-legend">
+                <div className="legend-item">
+                  <div className="legend-dot buy"></div>
+                  <span>Compra</span>
+                </div>
+                <div className="legend-item">
+                  <div className="legend-dot sell"></div>
+                  <span>Venda</span>
+                </div>
+              </div>
             </div>
             <div className="chart-wrapper">
               {priceHistory.length > 0 && (
@@ -232,7 +407,7 @@ function App() {
                       dataKey="timestamp" 
                       stroke="#666"
                       tick={{fontSize: 11}}
-                      tickFormatter={(val) => new Date(val).toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit'})}
+                      tickFormatter={(val) => new Date(val).toLocaleTimeString('pt-BR', {hour: '2-digit', minute: '2-digit'})}
                     />
                     <YAxis 
                       stroke="#666"
@@ -247,16 +422,34 @@ function App() {
                         borderRadius: '4px',
                         color: '#00ff88'
                       }}
-                      formatter={(value) => [`$${value.toFixed(2)}`, 'Price']}
-                      labelFormatter={(val) => new Date(val).toLocaleString()}
+                      formatter={(value) => [`$${value.toFixed(2)}`, 'Preço']}
+                      labelFormatter={(val) => new Date(val).toLocaleString('pt-BR')}
                     />
                     <Area 
                       type="monotone" 
                       dataKey="close" 
                       stroke="#00ff88" 
                       strokeWidth={2}
-                      fill="url(#priceGradient)" 
+                      fill="url(#priceGradient)"
+                      dot={<CustomDot />}
                     />
+                    {orders.map((order) => {
+                      const dataPoint = priceHistory.find(p => Math.abs(p.timestamp - order.timestamp) < 5000);
+                      if (dataPoint) {
+                        return (
+                          <ReferenceDot
+                            key={order.id}
+                            x={dataPoint.timestamp}
+                            y={order.price}
+                            r={8}
+                            fill={order.type === 'BUY' ? '#00ff88' : '#ff3333'}
+                            stroke="#000"
+                            strokeWidth={2}
+                          />
+                        );
+                      }
+                      return null;
+                    })}
                   </AreaChart>
                 </ResponsiveContainer>
               )}
@@ -322,7 +515,7 @@ function App() {
           <span>Contract: Coffee "C" (KC)</span>
         </div>
         <div className="footer-time" data-testid="footer-time">
-          {new Date().toLocaleString('en-US', { 
+          {new Date().toLocaleString('pt-BR', { 
             hour: '2-digit', 
             minute: '2-digit', 
             second: '2-digit',
