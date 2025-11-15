@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, WebSocket, WebSocketDisconnect
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field, ConfigDict
 from typing import List
 import uuid
 from datetime import datetime, timezone
-
+import random
+import asyncio
+import json
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -25,46 +27,172 @@ app = FastAPI()
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Global base price for coffee
+BASE_PRICE = 401.50
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# Models
+class CoffeePrice(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    price: float
+    change: float
+    change_percent: float
+    high: float
+    low: float
+    volume: int
+    open_price: float
+    close_price: float
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class OrderBookEntry(BaseModel):
+    price: float
+    volume: int
+    total: float
 
-# Add your routes to the router instead of directly to app
+class MarketStats(BaseModel):
+    current_price: float
+    change: float
+    change_percent: float
+    high_24h: float
+    low_24h: float
+    volume_24h: int
+    last_update: datetime
+
+# Helper function to generate realistic price movement
+def generate_price_data(base_price: float = BASE_PRICE):
+    # Add random fluctuation (-0.5% to +0.5%)
+    fluctuation = random.uniform(-0.005, 0.005)
+    new_price = base_price * (1 + fluctuation)
+    
+    change = new_price - base_price
+    change_percent = (change / base_price) * 100
+    
+    high = new_price * random.uniform(1.001, 1.008)
+    low = new_price * random.uniform(0.992, 0.999)
+    open_price = base_price * random.uniform(0.998, 1.002)
+    close_price = new_price
+    volume = random.randint(5000, 15000)
+    
+    return CoffeePrice(
+        price=round(new_price, 2),
+        change=round(change, 2),
+        change_percent=round(change_percent, 2),
+        high=round(high, 2),
+        low=round(low, 2),
+        volume=volume,
+        open_price=round(open_price, 2),
+        close_price=round(close_price, 2)
+    )
+
+# Generate order book data
+def generate_order_book(base_price: float):
+    bids = []
+    asks = []
+    
+    for i in range(10):
+        bid_price = base_price - (i + 1) * random.uniform(0.05, 0.15)
+        bid_volume = random.randint(100, 500)
+        bids.append(OrderBookEntry(
+            price=round(bid_price, 2),
+            volume=bid_volume,
+            total=round(bid_price * bid_volume, 2)
+        ))
+        
+        ask_price = base_price + (i + 1) * random.uniform(0.05, 0.15)
+        ask_volume = random.randint(100, 500)
+        asks.append(OrderBookEntry(
+            price=round(ask_price, 2),
+            volume=ask_volume,
+            total=round(ask_price * ask_volume, 2)
+        ))
+    
+    return {"bids": bids, "asks": asks}
+
+# API Routes
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Coffee Trading Terminal API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+@api_router.get("/market/current", response_model=CoffeePrice)
+async def get_current_price():
+    return generate_price_data()
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+@api_router.get("/market/stats", response_model=MarketStats)
+async def get_market_stats():
+    current_data = generate_price_data()
+    return MarketStats(
+        current_price=current_data.price,
+        change=current_data.change,
+        change_percent=current_data.change_percent,
+        high_24h=current_data.high,
+        low_24h=current_data.low,
+        volume_24h=current_data.volume * 24,
+        last_update=current_data.timestamp
+    )
+
+@api_router.get("/market/orderbook")
+async def get_order_book():
+    current_data = generate_price_data()
+    return generate_order_book(current_data.price)
+
+@api_router.get("/market/history")
+async def get_price_history():
+    # Generate 100 historical data points
+    history = []
+    base = BASE_PRICE
+    for i in range(100):
+        # Create gradual price movement
+        change = random.uniform(-0.003, 0.003)
+        base = base * (1 + change)
+        
+        timestamp = datetime.now(timezone.utc).timestamp() - (100 - i) * 300  # 5-minute intervals
+        history.append({
+            "timestamp": int(timestamp * 1000),  # milliseconds
+            "open": round(base * random.uniform(0.998, 1.002), 2),
+            "high": round(base * random.uniform(1.001, 1.008), 2),
+            "low": round(base * random.uniform(0.992, 0.999), 2),
+            "close": round(base, 2),
+            "volume": random.randint(5000, 15000)
+        })
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+    return history
+
+# WebSocket for real-time updates
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: str):
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(message)
+            except:
+                pass
+
+manager = ConnectionManager()
+
+@app.websocket("/ws/market")
+async def websocket_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    try:
+        while True:
+            # Send price updates every 2 seconds
+            price_data = generate_price_data()
+            await websocket.send_text(json.dumps({
+                "type": "price_update",
+                "data": price_data.model_dump(mode='json')
+            }, default=str))
+            await asyncio.sleep(2)
+    except WebSocketDisconnect:
+        manager.disconnect(websocket)
 
 # Include the router in the main app
 app.include_router(api_router)
