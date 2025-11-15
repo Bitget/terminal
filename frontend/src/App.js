@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import "@/App.css";
 import axios from "axios";
 import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { TrendingUp, TrendingDown, Activity, BarChart3, DollarSign } from 'lucide-react';
+import { TrendingUp, TrendingDown, Activity, BarChart3, DollarSign, Menu, X } from 'lucide-react';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -12,23 +12,27 @@ function App() {
   const [priceHistory, setPriceHistory] = useState([]);
   const [orderBook, setOrderBook] = useState({ bids: [], asks: [] });
   const [marketStats, setMarketStats] = useState(null);
+  const [usdRate, setUsdRate] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const wsRef = useRef(null);
 
   // Fetch initial data
   useEffect(() => {
     const fetchInitialData = async () => {
       try {
-        const [statsRes, historyRes, orderBookRes] = await Promise.all([
+        const [statsRes, historyRes, orderBookRes, usdRes] = await Promise.all([
           axios.get(`${API}/market/stats`),
           axios.get(`${API}/market/history`),
-          axios.get(`${API}/market/orderbook`)
+          axios.get(`${API}/market/orderbook`),
+          axios.get(`${API}/market/usd`)
         ]);
 
         setMarketStats(statsRes.data);
         setPriceHistory(historyRes.data);
         setOrderBook(orderBookRes.data);
         setCurrentPrice(statsRes.data.current_price);
+        setUsdRate(usdRes.data);
       } catch (error) {
         console.error('Error fetching initial data:', error);
       }
@@ -53,14 +57,20 @@ function App() {
         const message = JSON.parse(event.data);
         if (message.type === 'price_update') {
           const data = message.data;
+          const usdData = message.usd;
+          
           setCurrentPrice(data.price);
+          setUsdRate(usdData);
           
           // Update market stats
           setMarketStats(prev => prev ? {
             ...prev,
             current_price: data.price,
             change: data.change,
-            change_percent: data.change_percent
+            change_percent: data.change_percent,
+            usd_brl: usdData.rate,
+            usd_change: usdData.change,
+            usd_change_percent: usdData.change_percent
           } : null);
 
           // Update price history
@@ -130,6 +140,7 @@ function App() {
   };
 
   const isPriceUp = marketStats?.change >= 0;
+  const isUsdUp = usdRate?.change >= 0;
 
   return (
     <div className="terminal-container" data-testid="terminal-container">
@@ -145,14 +156,26 @@ function App() {
             <span className="contract-name">Coffee "C" Futures (KC)</span>
           </div>
         </div>
-        <div className="connection-status" data-testid="connection-status">
-          <div className={`status-dot ${isConnected ? 'connected' : 'disconnected'}`}></div>
-          <span>{isConnected ? 'LIVE' : 'RECONNECTING'}</span>
+        <div className="header-right">
+          <div className="usd-indicator" data-testid="usd-indicator">
+            <span className="usd-label">USD/BRL</span>
+            <span className="usd-rate">{usdRate ? `R$ ${usdRate.rate.toFixed(4)}` : '--'}</span>
+            <span className={`usd-change ${isUsdUp ? 'positive' : 'negative'}`}>
+              {usdRate ? `${isUsdUp ? '+' : ''}${usdRate.change_percent.toFixed(2)}%` : '--'}
+            </span>
+          </div>
+          <div className="connection-status" data-testid="connection-status">
+            <div className={`status-dot ${isConnected ? 'connected' : 'disconnected'}`}></div>
+            <span>{isConnected ? 'LIVE' : 'RECONNECTING'}</span>
+          </div>
+          <button className="mobile-menu-btn" onClick={() => setMobileMenuOpen(!mobileMenuOpen)} data-testid="mobile-menu-btn">
+            {mobileMenuOpen ? <X /> : <Menu />}
+          </button>
         </div>
       </div>
 
       {/* Main Content */}
-      <div className="terminal-content">
+      <div className={`terminal-content ${mobileMenuOpen ? 'mobile-menu-open' : ''}`}>
         {/* Left Panel - Price & Chart */}
         <div className="left-panel">
           {/* Current Price Display */}
@@ -293,9 +316,9 @@ function App() {
       <div className="terminal-footer">
         <div className="footer-info">
           <span>Market Data: Real-time</span>
-          <span>•</span>
+          <span className="footer-separator">•</span>
           <span>Exchange: ICE Futures US</span>
-          <span>•</span>
+          <span className="footer-separator">•</span>
           <span>Contract: Coffee "C" (KC)</span>
         </div>
         <div className="footer-time" data-testid="footer-time">

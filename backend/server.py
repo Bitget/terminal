@@ -29,6 +29,7 @@ api_router = APIRouter(prefix="/api")
 
 # Global base price for coffee
 BASE_PRICE = 401.50
+BASE_USD_BRL = 5.65
 
 # Models
 class CoffeePrice(BaseModel):
@@ -45,6 +46,14 @@ class CoffeePrice(BaseModel):
     open_price: float
     close_price: float
 
+class USDRate(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    
+    rate: float
+    change: float
+    change_percent: float
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
 class OrderBookEntry(BaseModel):
     price: float
     volume: int
@@ -58,6 +67,9 @@ class MarketStats(BaseModel):
     low_24h: float
     volume_24h: int
     last_update: datetime
+    usd_brl: float
+    usd_change: float
+    usd_change_percent: float
 
 # Helper function to generate realistic price movement
 def generate_price_data(base_price: float = BASE_PRICE):
@@ -83,6 +95,19 @@ def generate_price_data(base_price: float = BASE_PRICE):
         volume=volume,
         open_price=round(open_price, 2),
         close_price=round(close_price, 2)
+    )
+
+# Generate USD/BRL rate
+def generate_usd_rate(base_rate: float = BASE_USD_BRL):
+    fluctuation = random.uniform(-0.003, 0.003)
+    new_rate = base_rate * (1 + fluctuation)
+    change = new_rate - base_rate
+    change_percent = (change / base_rate) * 100
+    
+    return USDRate(
+        rate=round(new_rate, 4),
+        change=round(change, 4),
+        change_percent=round(change_percent, 2)
     )
 
 # Generate order book data
@@ -118,9 +143,14 @@ async def root():
 async def get_current_price():
     return generate_price_data()
 
+@api_router.get("/market/usd")
+async def get_usd_rate():
+    return generate_usd_rate()
+
 @api_router.get("/market/stats", response_model=MarketStats)
 async def get_market_stats():
     current_data = generate_price_data()
+    usd_data = generate_usd_rate()
     return MarketStats(
         current_price=current_data.price,
         change=current_data.change,
@@ -128,7 +158,10 @@ async def get_market_stats():
         high_24h=current_data.high,
         low_24h=current_data.low,
         volume_24h=current_data.volume * 24,
-        last_update=current_data.timestamp
+        last_update=current_data.timestamp,
+        usd_brl=usd_data.rate,
+        usd_change=usd_data.change,
+        usd_change_percent=usd_data.change_percent
     )
 
 @api_router.get("/market/orderbook")
@@ -186,9 +219,11 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             # Send price updates every 2 seconds
             price_data = generate_price_data()
+            usd_data = generate_usd_rate()
             await websocket.send_text(json.dumps({
                 "type": "price_update",
-                "data": price_data.model_dump(mode='json')
+                "data": price_data.model_dump(mode='json'),
+                "usd": usd_data.model_dump(mode='json')
             }, default=str))
             await asyncio.sleep(2)
     except WebSocketDisconnect:
